@@ -1,0 +1,72 @@
+name: Flash Pico and STM32F4
+
+on:
+  push:
+    branches: [main, docker-HILTester]
+    paths:
+      - 'Host/Hardware/Plant/blink/**'
+      - 'Host/Hardware/DUT/blink2/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hil-hardware-flashing
+  cancel-in-progress: false
+
+# Change project directories and output names here when selecting another Host project.
+# Keep the push path filters above aligned with these directories.
+env:
+  PICO_SDK_PATH: /opt/pico-sdk
+  PLANT_DIR: Host/Hardware/Plant/blink
+  DUT_DIR: Host/Hardware/DUT/blink2
+  PLANT_BINARY: blink.uf2
+  DUT_BINARY: blink2.elf
+
+jobs:
+  flash-hardware:
+    runs-on: [self-hosted, hil]
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+
+      - name: Build both MCU projects
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v picotool
+          command -v openocd
+          cmake -S "$PLANT_DIR" -B "$PLANT_DIR/build"
+          cmake --build "$PLANT_DIR/build" -j"$(nproc)"
+          cmake -S "$DUT_DIR" -B "$DUT_DIR/build" \
+            -DCMAKE_TOOLCHAIN_FILE="$GITHUB_WORKSPACE/$DUT_DIR/cmake/gcc-arm-none-eabi.cmake"
+          cmake --build "$DUT_DIR/build" -j"$(nproc)"
+          test -s "$PLANT_DIR/build/$PLANT_BINARY"
+          test -s "$DUT_DIR/build/$DUT_BINARY"
+
+      - name: Upload compiled firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: compiled-mcu-firmware
+          path: |
+            ${{ env.PLANT_DIR }}/build/${{ env.PLANT_BINARY }}
+            ${{ env.DUT_DIR }}/build/${{ env.DUT_BINARY }}
+          if-no-files-found: error
+
+      - name: Flash Pico
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo picotool reboot -f -u
+          sleep 3
+          sudo picotool load -v -x "$PLANT_DIR/build/$PLANT_BINARY"
+          sleep 3
+
+      - name: Flash STM32
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo openocd -f interface/stlink.cfg -f target/stm32f4x.cfg \
+            -c "program $DUT_DIR/build/$DUT_BINARY verify reset exit"
